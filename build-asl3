@@ -744,10 +744,14 @@ merge_app_rpt_tests()
     pushd "${APP_RPT_DIR}"
     copy_path "tests/apps/tests_apps.diff"	"${TESTSUITE_MERGE_DIR}/tests/apps/tests_apps.diff"
     copy_path "tests/apps/rpt"			"${TESTSUITE_MERGE_DIR}/tests/apps/rpt"
+    copy_path "tests/channels/tests.diff"	"${TESTSUITE_MERGE_DIR}/tests/channels/tests_channels.diff"
+    copy_path "tests/channels/"			"${TESTSUITE_MERGE_DIR}/tests/channels"
+
     popd
 
     pushd "${TESTSUITE_MERGE_DIR}"
     apply_patch tests/apps/tests_apps.diff
+	apply_patch tests/channels/tests_channels.diff
     popd
 }
 
