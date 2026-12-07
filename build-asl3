@@ -738,6 +738,7 @@ merge_app_rpt_tests()
     if [[ -d "${TESTSUITE_MERGE_DIR}" ]]; then
 	pushd "${TESTSUITE_MERGE_DIR}"
 	revert_patch tests/apps/tests_apps.diff
+	revert_patch tests/channels/tests_channels.diff
 	popd
     fi
 
