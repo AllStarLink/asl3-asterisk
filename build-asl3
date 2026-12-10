@@ -29,12 +29,12 @@ usage()
 Usage : $0 [-a ASTV] [-v RPTV] [-r RELV] [-d DESTDIR] [-t] [-l] [-m MERGE_DIR] [-x] OPTIONS ACTIONS 
 
 Options :
-  -a  Asterisk version        (e.g. 22.2.0)
-  -v  ASL/app_rpt version     (e.g. 3.3.0)
-  -r  Release version         (e.g. 1)
-  -d  Local install directory (default: "/")
+  -a  Asterisk version                    (e.g. 22.12.0)
+  -v  ASL/app_rpt version                 (e.g. 3.11.0)
+  -r  Release version                     (e.g. 1)
+  -d  Local install directory             (default: "/")
   -l  Create merged source directory with symlinks
-  -m  Merge directory path    (default: based on version #'s)
+  -m  Merge directory path                (default: based on version #'s)
   -t  Setup test suite
   -x  Compare source file content vs. modification dates
 
@@ -43,6 +43,10 @@ OPTIONS (specify zero or more) :
   devmode - build with "development" options
   thin    - disable most modules from building
   zap     - start with empty merged source directory
+
+Options (testsuite) :
+  -T  Test suite version                   (default: based on Asterisk version)
+  -M  Test suite Merge directory path      (default: based on version #'s)
 
 ACTIONS (specify one or more) :
   source  - create the merged source directory
@@ -58,8 +62,8 @@ Note: the Asterisk, ASL/app_rpt, and Release versions will default to those
       of the currently downloaded source code directories.  If the source
       directories are not yet available then the version numbers will be
       derived from the currently installed "asl3-asterisk" package.  You
-      can also use the "AST_VER", "RPT_VER", and "REL_VER" environment
-      variables to specify the versions.
+      can also use the "AST_VER", "RPT_VER", "REL_VER", and "TESTSUITE_VER"
+      environment variables to specify the versions.
 _EOT_
     exit 1
 }
@@ -84,7 +88,7 @@ if [ $EUID != 0 ]; then
     fi
 fi
 
-while getopts "a:d:lm:r:tv:x" o; do
+while getopts "a:d:lm:r:tv:xT:M:" o; do
     case "${o}" in
     "a" )
 	AST_VER=${OPTARG}
@@ -109,6 +113,12 @@ while getopts "a:d:lm:r:tv:x" o; do
 	;;
     "x" )
 	USE_COMPARE=1
+	;;
+    "T" )
+	TESTSUITE_VER=${OPTARG}
+	;;
+    "M" )
+	TESTSUITE_MERGE_DIR=${OPTARG}
 	;;
     * )
 	echo "***"				1>&2
@@ -187,6 +197,60 @@ fi
 
 # ---------- ---------- ---------- ---------- ---------- ----------
 
+if [[ $DO_TEST -ne 0 ]]; then
+    if [[ -z "${TESTSUITE_VER}" ]]; then
+	if [[ $AST_VER =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
+	    major=${BASH_REMATCH[1]}
+	    series=$major.${BASH_REMATCH[2]}
+	    candidates=(
+		"refs/tags/$AST_VER"
+		"refs/heads/$series"
+		"refs/tags/$series.*"
+		"refs/heads/$major"
+	    )
+	elif [[ $AST_VER == master || $AST_VER =~ ^[0-9]+$ ]]; then
+	    candidates=("refs/heads/$AST_VER")
+	else
+	    echo "Unsupported Asterisk version: $AST_VER"			1>&2
+	    exit 1
+	fi
+    
+	refs=$(git ls-remote --refs https://github.com/asterisk/testsuite.git "${candidates[@]}")
+	if [[ -z "${refs}" ]]; then
+	    echo "No testsuite branch references for ${candidates[@]}"		1>&2
+	    exit 1
+	fi
+    
+	for candidate in "${candidates[@]}"; do
+	    if [[ $candidate == *'*' ]]; then
+		candidate=$(awk -v prefix="${candidate%\*}" '
+		    index($2, prefix) == 1 {
+			patch = substr($2, length(prefix) + 1)
+			if (patch ~ /^[0-9]+$/ && (!best || patch + 0 > max)) {
+			    best = $2
+			    max = patch + 0
+			}
+		    }
+		    END { if (best) print best }
+		' <<< "$refs") || return
+	    fi
+    
+	    if [[ -n $candidate && $'\n'$refs$'\n' == *$'\t'"$candidate"$'\n'* ]]; then
+		TESTSUITE_VER=${candidate#refs/heads/}
+		TESTSUITE_VER=${TESTSUITE_VER#refs/tags/}
+		break
+	    fi
+	done
+    
+	if [[ -z $TESTSUITE_VER ]]; then
+	    echo "No matching testsuite branch/tag for Asterisk $AST_VER"	1>&2
+	    exit 1
+	fi
+    fi
+fi
+
+# ---------- ---------- ---------- ---------- ---------- ----------
+
 EPOCH="2"
 FULL_REL="${REL_VER}.deb$(lsb_release -rs 2> /dev/null)"
 VSTR="${AST_VER}+asl3-${RPT_VER}"
@@ -205,8 +269,6 @@ if [[ -n "${MERGE_DIR}" ]]; then
 	echo "MERGE_DIR conflicts with \"app_rpt\" source directory"
 	exit 1
     fi
-elif [[ $DO_TEST -ne 0 ]]; then
-    MERGE_DIR="/usr/src/asterisk-${AST_VER}-${RPT_VER}"
 else
     MERGE_DIR="${BASE_DIR}/asl3-asterisk-${VSTR}"
 fi
@@ -226,17 +288,38 @@ fi
 
 if [[ $DO_TEST -ne 0 ]]; then
     TESTSUITE_DIR="$BASE_DIR/testsuite"
-    TESTSUITE_MERGE_DIR=$(dirname "${MERGE_DIR}")
-    TESTSUITE_MERGE_DIR+="/testsuite"
+    TSTR="${TESTSUITE_VER}+asl3-${RPT_VER}"
 
-    REAL_TESTSUITE_DIR=$(realpath -m "${TESTSUITE_DIR}")
-    REAL_TESTSUITE_MERGE_DIR=$(realpath -m "${TESTSUITE_MERGE_DIR}")
-    if [[ "$REAL_TESTSUITE_MERGE_DIR" = "${REAL_TESTSUITE_DIR}" ]]; then
-	echo "TESTSUITE_MERGE_DIR conflicts with \"testsuite\" source directory"
-	exit 1
+    if [[ -n "${TESTSUITE_MERGE_DIR}" ]]; then
+	REAL_TESTSUITE_MERGE_DIR=$(realpath -m "${TESTSUITE_MERGE_DIR}")
+
+	REAL_TESTSUITE_DIR=$(realpath -m "${TESTSUITE_DIR}")
+	if [[ "${REAL_TESTSUITE_MERGE_DIR}" = "${REAL_TESTSUITE_DIR}" ]]; then
+	    echo "TESTSUITE_MERGE_DIR conflicts with \"testsuite\" source directory"
+	    exit 1
+	fi
+
+	REAL_APP_RPT_DIR=$(realpath -m "${APP_RPT_DIR}")
+	if [[ "${REAL_TESTSUITE_MERGE_DIR}" = "${REAL_APP_RPT_DIR}" ]]; then
+	    echo "TESTSUITE_MERGE_DIR conflicts with \"app_rpt\" source directory"
+	    exit 1
+	fi
+    else
+	TESTSUITE_MERGE_DIR="${BASE_DIR}/testsuite-${TSTR}"
     fi
-
     echo "Test suite directory   : ${TESTSUITE_MERGE_DIR}"
+
+    TESTSUITE_MERGE_EMPTY=0
+    if [[ ! -d "${TESTSUITE_MERGE_DIR}" ]]; then
+	# directory does not exist
+	TESTSUITE_MERGE_EMPTY=1
+    else
+	find "${TESTSUITE_MERGE_DIR}" -mindepth 1 -maxdepth 1 ! -name '.PREREQ_INSTALLED' -print -quit >/dev/null
+	if [[ $? -ne 0 ]]; then
+	    # did NOT find any files other than .PREREQ_INSTALLED
+	    TESTSUITE_MERGE_EMPTY=1
+	fi
+    fi
 fi
 
 DO_ZAP=0
@@ -470,6 +553,46 @@ do_zap()
 
 # ---------- ---------- ---------- ---------- ---------- ----------
 
+do_zap_testsuite()
+{
+    if [[ $TESTSUITE_MERGE_EMPTY -ne 0 ]]; then
+	return
+    fi
+
+    echo "The test suite merge directory is \"${TESTSUITE_MERGE_DIR}\""
+    echo ""
+    read -p "Do you really want to clean (empty) all content here? (y/[n]): " answer
+    case "$answer" in
+	[Yy]* )
+	    ;;
+	* )
+	    echo "Not zapping the test suite merge directory"
+	    return
+	    ;;
+    esac
+
+    pushd "${TESTSUITE_MERGE_DIR}"
+
+    # clean out any prior content
+    echo ""
+    echo "Cleaning (emptying) test suite merge directory"
+
+    HAVE_PREREQ=0
+    if [[ -e ".PREREQ_INSTALLED" ]]; then
+	HAVE_PREREQ=1
+    fi
+
+    rm -rf [a-zA-Z]* .[a-zA-Z]*
+
+    if [[ $HAVE_PREREQ -ne 0 ]]; then
+	touch ".PREREQ_INSTALLED"
+    fi
+
+    popd
+}
+
+# ---------- ---------- ---------- ---------- ---------- ----------
+
 copy_path()
 {
     src_path="$1"
@@ -521,7 +644,7 @@ copy_path()
 		echo "???? \"$src_path/$path\""
 		ls -ld $src_path/$path
 	    fi
-        done
+	done
 
     fi
 }
@@ -556,7 +679,7 @@ link_path()
 		    echo "  Not replacing \"$dst_path/$path\""
 		fi
 	    fi
-        done
+	done
     fi
 }
 
@@ -628,15 +751,15 @@ revert_patch()
 add_asterisk()
 {
     if [[ ! -d "${ASTERISK_DIR}" ]]; then
-        echo "Cloning \"asterisk\", tag==${AST_VER}"
+	echo "Cloning \"asterisk\", tag==${AST_VER}"
 
-        git clone \
-            --filter=tree:0 \
-            --no-tags \
-            --single-branch \
-            --branch "${AST_VER}" \
-            https://github.com/asterisk/asterisk.git \
-            "${ASTERISK_DIR}"
+	git clone					\
+	    --filter=tree:0				\
+	    --no-tags					\
+	    --single-branch				\
+	    --branch "${AST_VER}"			\
+	    https://github.com/asterisk/asterisk.git	\
+	    "${ASTERISK_DIR}"
     fi
 }
 
@@ -660,11 +783,15 @@ add_asl3-asterisk()
 add_testsuite()
 {
     if [[ ! -d "${TESTSUITE_DIR}" ]]; then
-	echo "Cloning Asterisk \"testsuite\""
-	git clone https://github.com/asterisk/testsuite.git "${TESTSUITE_DIR}"
-	if [[ -n "${TESTSUITE_VER}" ]]; then
-	    ( cd "${TESTSUITE_DIR}"; git checkout ${TESTSUITE_VER} )
-	fi
+	echo "Cloning [asterisk] \"testsuite\", tag==${TESTSUITE_VER}"
+
+	git clone					\
+	    --filter=tree:0				\
+	    --no-tags					\
+	    --single-branch				\
+	    --branch "${TESTSUITE_VER}"			\
+	    https://github.com/asterisk/testsuite.git	\
+	    "${TESTSUITE_DIR}"
     fi
 }
 
@@ -847,11 +974,11 @@ prepare_build_directory()
 prepare_testsuite_directory()
 {
     #
-    # Create the Asterisk "testsuite" directory
+    # Create the [asterisk] "testsuite" directory
     #
     create_path "${TESTSUITE_MERGE_DIR}"
 
-    echo "Add Asterisk \"testsuite\""
+    echo "Add [asterisk] \"testsuite\""
     merge_testsuite
 
     echo "Add \"app_rpt\" tests, apply patches"
@@ -869,12 +996,13 @@ prepare_testsuite_directory()
 	fi
 
 	echo "Setting up \"testsuite\" environment"
-	${SUDO} ./setupVenv.sh
+	./setupVenv.sh
 	RC=$?
 	if [[ $RC -ne 0 ]]; then
 	    echo "setupVenv failed (exit code $RC)"			1>&2
 	    exit 1
 	fi
+
 	touch ".PREREQ_INSTALLED"
     fi
     popd
@@ -883,7 +1011,7 @@ prepare_testsuite_directory()
 check_executable()
 {
     #
-    # The Asterisk "testsuite" makes use of the "/tmp" directory. The
+    # The [asterisk] "testsuite" makes use of the "/tmp" directory. The
     # suite needs to execute files (scripts) and uses more space than
     # what we typically allocate on our appliance devices. Here, we
     # check the "exec/noexec" status of the filesystem.
@@ -971,7 +1099,7 @@ do_source()
     # Make sure that we have a copy of the "asl3-asterisk" repo
     add_asl3-asterisk
 
-    # If testing, make sure that we have a copy of the Asterisk "testsuite" repo
+    # If testing, make sure that we have a copy of the [asterisk] "testsuite" repo
     if [[ $DO_TEST -ne 0 ]]; then
 	add_testsuite
     fi
@@ -1064,6 +1192,10 @@ fi
 
 if [[ $DO_ZAP -gt 0 ]]; then
     do_zap
+    if [[ $DO_TEST -ne 0 ]]; then
+	echo ""
+	do_zap_testsuite
+    fi
 fi
 
 if [[ $DO_SOURCE -gt 0 ]]; then
@@ -1072,7 +1204,7 @@ fi
 
 if [[ $DO_CLEAN -gt 0 ]]; then
     if [[ $MERGE_EMPTY -eq 0 ]]; then
-        do_clean
+	do_clean
     fi
 fi
 
