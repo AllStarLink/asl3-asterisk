@@ -685,6 +685,91 @@ link_path()
 
 # ---------- ---------- ---------- ---------- ---------- ----------
 
+PATCHED_FILES=()
+PATCH_FILE_LIST=""
+
+patch_file_paths()
+{
+    # List all paths in a -p1 patch, including added/deleted files.  All
+    # of the --- and +++ file headers in the diff are processed so patches
+    # affecting more than one file are handled.
+
+    awk '/^(---|\+\+\+) / {
+	path = $2
+	if (path != "/dev/null") {
+	    sub("^[^/]+/", "", path)
+	    print path
+	}
+    }' "$1" | sort -u
+}
+
+preserve_patched_files()
+{
+    if [[ ! -f .PATCHED-FILES ]]; then
+	return 0
+    fi
+
+    while IFS= read -r file; do
+	if [[ ! -f "$file" || -L "$file" ]]; then
+	    continue
+	fi
+
+	file="$PWD/$file"
+	saved="$(dirname "$file")/.$(basename "$file")-lastPatched"
+	rm -f -- "$saved"
+	cp -p -- "$file" "$saved"
+
+	PATCHED_FILES+=("$file")
+    done < .PATCHED-FILES
+}
+
+cleanup_patched_files()
+{
+    for file in "${PATCHED_FILES[@]}"; do
+	rm -f -- "$(dirname "$file")/.$(basename "$file")-lastPatched"
+    done
+}
+
+restore_patched_file_timestamps()
+{
+    for file in "${PATCHED_FILES[@]}"; do
+	saved="$(dirname "$file")/.$(basename "$file")-lastPatched"
+	if [[ -f "$file" && ! -L "$file" ]]; then
+	    if cmp -s -- "$saved" "$file"; then
+		touch -m -r "$saved" -- "$file"
+	    fi
+	fi
+    done
+    cleanup_patched_files
+    PATCHED_FILES=()
+}
+
+patch_tracking_start()
+{
+    # Called in the merge directory, before copying or reverting sources.
+
+    trap cleanup_patched_files EXIT
+
+    preserve_patched_files
+
+    # Keep the previous run's list until the complete merge succeeds.
+    PATCH_FILE_LIST="$PWD/.PATCHED-FILES.new"
+    echo "" > "${PATCH_FILE_LIST}"
+}
+
+patch_tracking_end()
+{
+    # Called in the merge directory, after all patches are applied.
+
+    restore_patched_file_timestamps
+
+    sort -u -o "$PATCH_FILE_LIST" "$PATCH_FILE_LIST"
+    mv -- "$PATCH_FILE_LIST" .PATCHED-FILES
+    PATCH_FILE_LIST=""
+
+    trap - EXIT
+}
+
 prepare_patched_files()
 {
     patch="$1"
@@ -713,6 +798,9 @@ apply_patch()
     fi
     echo "info: applying patch: $patch"
     patch -p1 < "${patch}"
+    if [[ -n "$PATCH_FILE_LIST" ]]; then
+	patch_file_paths "$patch" >> "$PATCH_FILE_LIST"
+    fi
 }
 
 prepare_patch_series()
@@ -922,6 +1010,10 @@ prepare_build_directory()
 	echo "Re-creating merged source directory (${MERGE_DIR})"
     fi
 
+    pushd "${MERGE_DIR}"
+    patch_tracking_start
+    popd
+
     echo "Add \"asterisk\""
     merge_asterisk
 
@@ -968,6 +1060,17 @@ prepare_build_directory()
     dpkg-source --before-build .
     touch .BEFORE-BUILD-APPLIED
 
+    # dpkg-source records the actual applied series, including vendor selection.
+    if [[ -f .pc/applied-patches ]]; then
+	while IFS= read -r patch; do
+	    if [[ -n "$patch" ]]; then
+		patch_file_paths "debian/patches/$patch" >> "$PATCH_FILE_LIST"
+	    fi
+	done < .pc/applied-patches
+    fi
+    # Compare only after the entire patch stack has been reapplied.
+    patch_tracking_end
+
     popd
 }
 
@@ -978,13 +1081,19 @@ prepare_testsuite_directory()
     #
     create_path "${TESTSUITE_MERGE_DIR}"
 
+    pushd "${TESTSUITE_MERGE_DIR}"
+    patch_tracking_start
+    popd
+
     echo "Add [asterisk] \"testsuite\""
     merge_testsuite
 
     echo "Add \"app_rpt\" tests, apply patches"
     merge_app_rpt_tests
 
-    pushd ${TESTSUITE_MERGE_DIR}
+    pushd "${TESTSUITE_MERGE_DIR}"
+    patch_tracking_end
+
     if [[ ! -f ".PREREQ_INSTALLED" ]]; then
 	echo "Installing \"testsuite\" pre-requisites"
 	${SUDO} apt -y install aptitude
