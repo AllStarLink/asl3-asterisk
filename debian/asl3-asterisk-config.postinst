@@ -163,7 +163,7 @@ update_dual_stack_configuration()
 
     # use the updated "stats" servers
     perl -pi -e '
-	s;stats.allstarlink.org/uhandler;beacon.allstarlink.org;
+	s;(http|https)://stats.allstarlink.org/uhandler;https://beacon.allstarlink.org;
     ' /etc/asterisk/rpt.conf
 }
 
