@@ -408,6 +408,11 @@ execute_after_dh_install:
 			debian/asl3-asterisk/etc/modules-load.d/asl3-oss.conf; \
 	fi
 	$(RM) -f debian/asl3-asterisk-modules/usr/lib/${DEB_HOST_MULTIARCH}/asterisk/modules/test_*.so
+	pjsua=usr/share/asterisk/third-party/pjproject/pjsua; \
+	if [ -f "debian/tmp/$$pjsua" ]; then \
+		mkdir -p "debian/asl3-asterisk-tests/$${pjsua%/*}" && \
+		mv "debian/tmp/$$pjsua" "debian/asl3-asterisk-tests/$$pjsua"; \
+	fi
 
 override_dh_installdocs:
 	dh_installdocs --all -- $(DOCS)
