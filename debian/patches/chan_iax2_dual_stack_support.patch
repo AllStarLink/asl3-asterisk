@@ -1,5 +1,5 @@
 diff --git a/channels/chan_iax2.c b/channels/chan_iax2.c
-index f4d38dc2b47..2610338a23f 100644
+index f4d38dc2b47..d7a76a8653c 100644
 --- a/channels/chan_iax2.c
 +++ b/channels/chan_iax2.c
 @@ -112,6 +112,9 @@
@@ -165,7 +165,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int (*iax2_regfunk)(const char *username, int onoff) = NULL;
  
  /* Ethernet, etc */
-@@ -720,22 +841,57 @@ enum iax_transfer_state {
+@@ -720,22 +841,58 @@ enum iax_transfer_state {
  };
  
  struct iax2_registry {
@@ -180,6 +180,7 @@ index f4d38dc2b47..2610338a23f 100644
 -	struct ast_sockaddr us;			/*!< Who the server thinks we are */
 +	struct iax2_registry_req *req;		/*!< iax2_registry_req we belong to; NULL if not configured */
 +	enum iax_reg_state regstate;		/*!< Registration state */
++	enum iax_reg_state last_regstate;	/*!< Last completed registration outcome */
  	struct ast_dnsmgr_entry *dnsmgr;	/*!< DNS refresh manager */
 -	AST_LIST_ENTRY(iax2_registry) entry;
 -	int port;
@@ -236,7 +237,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  /* Don't retry more frequently than every 10 ms, or less frequently than every 5 seconds */
  #define MIN_RETRY_TIME		100
-@@ -776,6 +932,26 @@ struct iax2_pvt_ref;
+@@ -776,6 +933,26 @@ struct iax2_pvt_ref;
   * actual call number */
  typedef uint16_t callno_entry;
  
@@ -263,7 +264,7 @@ index f4d38dc2b47..2610338a23f 100644
  struct chan_iax2_pvt {
  	/*! Socket to send/receive on for this call */
  	int sockfd;
-@@ -811,6 +987,10 @@ struct chan_iax2_pvt {
+@@ -811,6 +988,10 @@ struct chan_iax2_pvt {
  	int maxtime;
  	/*! Peer Address */
  	struct ast_sockaddr addr;
@@ -274,7 +275,7 @@ index f4d38dc2b47..2610338a23f 100644
  	/*! Actual used codec preferences */
  	struct iax2_codec_pref prefs;
  	/*! Requested codec preferences */
-@@ -975,6 +1155,57 @@ struct chan_iax2_pvt {
+@@ -975,6 +1156,57 @@ struct chan_iax2_pvt {
  	AST_LIST_HEAD_NOLOCK(signaling_queue, signaling_queue_entry) signaling_queue;
  };
  
@@ -332,7 +333,7 @@ index f4d38dc2b47..2610338a23f 100644
  struct signaling_queue_entry {
  	struct ast_frame f;
  	AST_LIST_ENTRY(signaling_queue_entry) next;
-@@ -1351,9 +1582,16 @@ static int iax2_sched_add(struct ast_sched_context *sched, int when, ast_sched_c
+@@ -1351,9 +1583,16 @@ static int iax2_sched_add(struct ast_sched_context *sched, int when, ast_sched_c
  
  static int send_trunk(struct iax2_trunk_peer *tpeer, struct timeval *now);
  static int send_command(struct chan_iax2_pvt *, char, int, unsigned int, const unsigned char *, int, int);
@@ -349,7 +350,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int send_command_transfer(struct chan_iax2_pvt *, char, int, unsigned int, const unsigned char *, int);
  static struct ast_channel *iax2_request(const char *type, struct ast_format_cap *cap, const struct ast_assigned_ids *assignedids, const struct ast_channel *requestor, const char *data, int *cause);
  static struct ast_frame *iax2_read(struct ast_channel *c);
-@@ -1376,6 +1614,8 @@ static void sched_delay_remove(struct ast_sockaddr *addr, callno_entry entry);
+@@ -1376,6 +1615,8 @@ static void sched_delay_remove(struct ast_sockaddr *addr, callno_entry entry);
  static void network_change_stasis_cb(void *data, struct stasis_subscription *sub, struct stasis_message *message);
  static void acl_change_stasis_cb(void *data, struct stasis_subscription *sub, struct stasis_message *message);
  
@@ -358,7 +359,7 @@ index f4d38dc2b47..2610338a23f 100644
  static struct ast_channel_tech iax2_tech = {
  	.type = "IAX2",
  	.description = tdesc,
-@@ -1569,11 +1809,17 @@ static void acl_change_stasis_unsubscribe(void)
+@@ -1569,11 +1810,17 @@ static void acl_change_stasis_unsubscribe(void)
  
  static int network_change_sched_cb(const void *data)
  {
@@ -379,7 +380,7 @@ index f4d38dc2b47..2610338a23f 100644
  	}
  	AST_LIST_UNLOCK(&registrations);
  
-@@ -1785,10 +2031,9 @@ static int iax2_lock_callno_unless_destroyed(int callno)
+@@ -1785,10 +2032,9 @@ static int iax2_lock_callno_unless_destroyed(int callno)
  {
  	ast_mutex_lock(&iaxsl[callno]);
  
@@ -393,7 +394,7 @@ index f4d38dc2b47..2610338a23f 100644
  		ast_mutex_unlock(&iaxsl[callno]);
  		return 0;
  	}
-@@ -1797,6 +2042,11 @@ static int iax2_lock_callno_unless_destroyed(int callno)
+@@ -1797,6 +2043,11 @@ static int iax2_lock_callno_unless_destroyed(int callno)
  	return 1;
  }
  
@@ -405,7 +406,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int send_ping(const void *data);
  
  static void __send_ping(const void *data)
-@@ -1820,7 +2070,7 @@ static void __send_ping(const void *data)
+@@ -1820,7 +2071,7 @@ static void __send_ping(const void *data)
  		iaxs[callno]->pingid = iax2_sched_add(sched, ping_time * 1000, send_ping, data);
  	}
  
@@ -414,7 +415,7 @@ index f4d38dc2b47..2610338a23f 100644
  }
  
  static int send_ping(const void *data)
-@@ -1884,7 +2134,7 @@ static void __send_lagrq(const void *data)
+@@ -1884,7 +2135,7 @@ static void __send_lagrq(const void *data)
  		iaxs[callno]->lagid = iax2_sched_add(sched, lagrq_time * 1000, send_lagrq, data);
  	}
  
@@ -423,7 +424,7 @@ index f4d38dc2b47..2610338a23f 100644
  }
  
  static int send_lagrq(const void *data)
-@@ -2322,6 +2572,7 @@ static void pvt_destructor(void *obj)
+@@ -2322,6 +2573,7 @@ static void pvt_destructor(void *obj)
  		}
  
  		jb_destroy(pvt->jb);
@@ -431,7 +432,7 @@ index f4d38dc2b47..2610338a23f 100644
  		ast_string_field_free_memory(pvt);
  	}
  }
-@@ -2343,6 +2594,12 @@ static struct chan_iax2_pvt *new_iax(struct ast_sockaddr *addr, const char *host
+@@ -2343,6 +2595,12 @@ static struct chan_iax2_pvt *new_iax(struct ast_sockaddr *addr, const char *host
  	tmp->keyrotateid = -1;
  	tmp->jbid = -1;
  
@@ -444,7 +445,7 @@ index f4d38dc2b47..2610338a23f 100644
  	if (ast_string_field_init(tmp, 32)) {
  		ao2_ref(tmp, -1);
  		tmp = NULL;
-@@ -2940,7 +3197,7 @@ static char *handle_cli_iax2_show_callno_limits(struct ast_cli_entry *e, int cmd
+@@ -2940,7 +3198,7 @@ static char *handle_cli_iax2_show_callno_limits(struct ast_cli_entry *e, int cmd
  			return CLI_SHOWUSAGE;
  
  		if (a->argc == 4) {
@@ -453,7 +454,7 @@ index f4d38dc2b47..2610338a23f 100644
  		}
  
  		i = ao2_iterator_init(peercnts, 0);
-@@ -2949,14 +3206,14 @@ static char *handle_cli_iax2_show_callno_limits(struct ast_cli_entry *e, int cmd
+@@ -2949,14 +3207,14 @@ static char *handle_cli_iax2_show_callno_limits(struct ast_cli_entry *e, int cmd
  
  			if (a->argc == 5) {
  				if (!strcasecmp(a->argv[4], ast_sockaddr_stringify(&addr))) {
@@ -471,7 +472,7 @@ index f4d38dc2b47..2610338a23f 100644
  			}
  			ao2_ref(peercnt, -1);
  		}
-@@ -3240,14 +3497,45 @@ static int __find_callno(unsigned short callno, unsigned short dcallno, struct a
+@@ -3240,14 +3498,45 @@ static int __find_callno(unsigned short callno, unsigned short dcallno, struct a
  		if (dcallno) {
  			ast_mutex_lock(&iaxsl[dcallno]);
  		}
@@ -524,7 +525,7 @@ index f4d38dc2b47..2610338a23f 100644
  		}
  		if (dcallno) {
  			ast_mutex_unlock(&iaxsl[dcallno]);
-@@ -3285,6 +3573,16 @@ static int __find_callno(unsigned short callno, unsigned short dcallno, struct a
+@@ -3285,6 +3574,16 @@ static int __find_callno(unsigned short callno, unsigned short dcallno, struct a
  		if (iaxs[x]) {
  			if (iaxdebug)
  				ast_debug(1, "Creating new call structure %d\n", x);
@@ -541,7 +542,7 @@ index f4d38dc2b47..2610338a23f 100644
  			iaxs[x]->callno_entry = entry;
  			iaxs[x]->sockfd = sockfd;
  			ast_sockaddr_copy(&iaxs[x]->addr, addr);
-@@ -3485,26 +3783,54 @@ static int transmit_trunk(struct iax_frame *f, struct ast_sockaddr *addr, int so
+@@ -3485,26 +3784,54 @@ static int transmit_trunk(struct iax_frame *f, struct ast_sockaddr *addr, int so
  	return res;
  }
  
@@ -604,7 +605,7 @@ index f4d38dc2b47..2610338a23f 100644
  	if (res < 0) {
  		if (iaxdebug)
  			ast_debug(1, "Received error: %s\n", strerror(errno));
-@@ -3646,38 +3972,52 @@ static void __attempt_transmit(const void *data)
+@@ -3646,38 +3973,53 @@ static void __attempt_transmit(const void *data)
  		if (f->retries < 0) {
  			/* Already ACK'd */
  			freeme = 1;
@@ -676,6 +677,7 @@ index f4d38dc2b47..2610338a23f 100644
 +							ast_mutex_lock(&registry_state_lock);
 +							memset(&iaxs[callno]->reg->us, 0, sizeof(iaxs[callno]->reg->us));
 +							iaxs[callno]->reg->regstate = REG_STATE_TIMEOUT;
++							iaxs[callno]->reg->last_regstate = REG_STATE_TIMEOUT;
 +							iaxs[callno]->reg->refresh = IAX_DEFAULT_REG_EXPIRE;
 +							ast_mutex_unlock(&registry_state_lock);
 +						}
@@ -685,7 +687,7 @@ index f4d38dc2b47..2610338a23f 100644
  				}
  			}
  			freeme = 1;
-@@ -4716,6 +5056,10 @@ struct create_addr_info {
+@@ -4716,6 +5058,10 @@ struct create_addr_info {
  	char mohsuggest[MAX_MUSICCLASS];
  };
  
@@ -696,7 +698,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int create_addr(const char *peername, struct ast_channel *c, struct ast_sockaddr *addr, struct create_addr_info *cai)
  {
  	struct iax2_peer *peer;
-@@ -4727,6 +5071,7 @@ static int create_addr(const char *peername, struct ast_channel *c, struct ast_s
+@@ -4727,6 +5073,7 @@ static int create_addr(const char *peername, struct ast_channel *c, struct ast_s
  
  	if (!(peer = find_peer(peername, 1))) {
  		struct ast_sockaddr peer_addr;
@@ -704,7 +706,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  		peer_addr.ss.ss_family = AST_AF_UNSPEC;
  		cai->found = 0;
-@@ -4740,6 +5085,12 @@ static int create_addr(const char *peername, struct ast_channel *c, struct ast_s
+@@ -4740,6 +5087,12 @@ static int create_addr(const char *peername, struct ast_channel *c, struct ast_s
  		}
  
  		ast_sockaddr_copy(addr, &peer_addr);
@@ -717,7 +719,7 @@ index f4d38dc2b47..2610338a23f 100644
  		/*
  		 * Use The global iax prefs for unknown peer/user.
  		 * However, move the calling channel's native codec to
-@@ -4832,80 +5183,548 @@ static int create_addr(const char *peername, struct ast_channel *c, struct ast_s
+@@ -4832,80 +5185,548 @@ static int create_addr(const char *peername, struct ast_channel *c, struct ast_s
  	return res;
  }
  
@@ -1327,32 +1329,12 @@ index f4d38dc2b47..2610338a23f 100644
  }
  
  static void add_empty_calltoken_ie(struct chan_iax2_pvt *pvt, struct iax_ie_data *ied)
-@@ -5122,34 +5941,141 @@ static int handle_call_token(struct ast_iax2_full_hdr *fh, struct iax_ies *ies,
- 		send_apathetic_reply(1, ntohs(fh->scallno), addr, IAX_COMMAND_REJECT, ntohl(fh->ts), fh->iseqno + 1, fd, NULL);
- 	}
- 
--	return 1;
-+	return 1;
-+}
-+
-+/*!
-+ * \brief Parses an IAX dial string into its component parts.
-+ * \param data the string to be parsed
-+ * \param pds pointer to a \c struct \c parsed_dial_string to be filled in
-+ *
-+ * This function parses the string and fills the structure
-+ * with pointers to its component parts. The input string
-+ * will be modified.
-+ *
-+ * \note This function supports both plaintext passwords and RSA
-+ * key names; if the password string is formatted as '[keyname]',
-+ * then the keyname will be placed into the key field, and the
-+ * password field will be set to NULL.
-+ *
-+ * \note The dial string format is:
-+ * \verbatim [username[:password]@]peer[:port][/exten[@context]][/options] \endverbatim
+@@ -5141,15 +5962,122 @@ static int handle_call_token(struct ast_iax2_full_hdr *fh, struct iax_ies *ies,
+  *
+  * \note The dial string format is:
+  * \verbatim [username[:password]@]peer[:port][/exten[@context]][/options] \endverbatim
 + * \verbatim [username[:password]@](peer[,peer...])[:port][/exten[@context]][/options] \endverbatim
-+ */
+  */
 +static void parse_dial_peer(char **peer, char **port)
 +{
 +	char *data;
@@ -1454,25 +1436,8 @@ index f4d38dc2b47..2610338a23f 100644
 +	if (port) {
 +		pds->port = port;
 +	}
- }
- 
--/*!
-- * \brief Parses an IAX dial string into its component parts.
-- * \param data the string to be parsed
-- * \param pds pointer to a \c struct \c parsed_dial_string to be filled in
-- *
-- * This function parses the string and fills the structure
-- * with pointers to its component parts. The input string
-- * will be modified.
-- *
-- * \note This function supports both plaintext passwords and RSA
-- * key names; if the password string is formatted as '[keyname]',
-- * then the keyname will be placed into the key field, and the
-- * password field will be set to NULL.
-- *
-- * \note The dial string format is:
-- * \verbatim [username[:password]@]peer[:port][/exten[@context]][/options] \endverbatim
-- */
++}
++
  static void parse_dial_string(char *data, struct parsed_dial_string *pds)
  {
  	char *outkey = NULL;
@@ -1488,7 +1453,7 @@ index f4d38dc2b47..2610338a23f 100644
  	pds->exten = strsep(&data, "/");
  	pds->options = data;
  
-@@ -5159,10 +6085,10 @@ static void parse_dial_string(char *data, struct parsed_dial_string *pds)
+@@ -5159,10 +6087,10 @@ static void parse_dial_string(char *data, struct parsed_dial_string *pds)
  		pds->context = data;
  	}
  
@@ -1502,7 +1467,7 @@ index f4d38dc2b47..2610338a23f 100644
  	}
  
  	if (pds->username) {
-@@ -5172,9 +6098,23 @@ static void parse_dial_string(char *data, struct parsed_dial_string *pds)
+@@ -5172,9 +6100,23 @@ static void parse_dial_string(char *data, struct parsed_dial_string *pds)
  		outkey = data;
  	}
  
@@ -1529,7 +1494,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	/*
  	 * Check for a key name wrapped in [] in the password position.
-@@ -5220,6 +6160,8 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
+@@ -5220,6 +6162,8 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
  	unsigned char osp_buffer[256];
  	char encoded_prefs[32];
  	iax2_format iax2_tmpfmt;
@@ -1538,7 +1503,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	if ((ast_channel_state(c) != AST_STATE_DOWN) && (ast_channel_state(c) != AST_STATE_RESERVED)) {
  		ast_log(LOG_WARNING, "Channel is already in use (%s)?\n", ast_channel_name(c));
-@@ -5233,16 +6175,17 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
+@@ -5233,16 +6177,17 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
  	memset(&pds, 0, sizeof(pds));
  	tmpstr = ast_strdupa(dest);
  	parse_dial_string(tmpstr, &pds);
@@ -1559,7 +1524,7 @@ index f4d38dc2b47..2610338a23f 100644
  		return -1;
  	}
  
-@@ -5273,10 +6216,8 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
+@@ -5273,10 +6218,8 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
  	ast_channel_context_set(c, cai.context);
  
  	if (pds.port) {
@@ -1572,7 +1537,7 @@ index f4d38dc2b47..2610338a23f 100644
  	}
  
  	l = ast_channel_connected(c)->id.number.valid ? ast_channel_connected(c)->id.number.str : NULL;
-@@ -5339,6 +6280,11 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
+@@ -5339,6 +6282,11 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
  	if (cai.encmethods)
  		iax_ie_append_short(&ied, IAX_IE_ENCRYPTION, cai.encmethods);
  
@@ -1584,7 +1549,7 @@ index f4d38dc2b47..2610338a23f 100644
  	ast_mutex_lock(&iaxsl[callno]);
  
  	if (!ast_strlen_zero(ast_channel_context(c)))
-@@ -5419,7 +6365,11 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
+@@ -5419,7 +6367,11 @@ static int iax2_call(struct ast_channel *c, const char *dest, int timeout)
  
  	/* Transmit the string in a "NEW" request */
  	add_empty_calltoken_ie(iaxs[callno], &ied); /* this _MUST_ be the last ie added */
@@ -1597,7 +1562,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	ast_mutex_unlock(&iaxsl[callno]);
  	ast_setstate(c, AST_STATE_RINGING);
-@@ -6693,7 +7643,8 @@ static int decrypt_frame(int callno, struct ast_iax2_full_hdr *fh, struct ast_fr
+@@ -6693,7 +7645,8 @@ static int decrypt_frame(int callno, struct ast_iax2_full_hdr *fh, struct ast_fr
  	return res;
  }
  
@@ -1607,7 +1572,7 @@ index f4d38dc2b47..2610338a23f 100644
  {
  	/* Queue a packet for delivery on a given private structure.  Use "ts" for
  	   timestamp, or calculate if ts is 0.  Send immediately without retransmission
-@@ -6795,6 +7746,7 @@ static int iax2_send(struct chan_iax2_pvt *pvt, struct ast_frame *f, unsigned in
+@@ -6795,6 +7748,7 @@ static int iax2_send(struct chan_iax2_pvt *pvt, struct ast_frame *f, unsigned in
  	fr->callno = pvt->callno;
  	fr->transfer = transfer;
  	fr->final = final;
@@ -1615,7 +1580,7 @@ index f4d38dc2b47..2610338a23f 100644
  	fr->encmethods = 0;
  	if (!sendmini) {
  		/* We need a full frame */
-@@ -6907,6 +7859,11 @@ static int iax2_send(struct chan_iax2_pvt *pvt, struct ast_frame *f, unsigned in
+@@ -6907,6 +7861,11 @@ static int iax2_send(struct chan_iax2_pvt *pvt, struct ast_frame *f, unsigned in
  	return res;
  }
  
@@ -1627,28 +1592,43 @@ index f4d38dc2b47..2610338a23f 100644
  static char *handle_cli_iax2_show_users(struct ast_cli_entry *e, int cmd, struct ast_cli_args *a)
  {
  	regex_t regexbuf;
-@@ -7478,14 +8435,31 @@ static char *regstate2str(int regstate)
+@@ -7478,14 +8437,46 @@ static char *regstate2str(int regstate)
  	}
  }
  
 -static char *handle_cli_iax2_show_registry(struct ast_cli_entry *e, int cmd, struct ast_cli_args *a)
-+#define FORMAT2 "%-47.47s  %-6.6s  %-10.10s  %-47.47s %8.8s  %s\n"
-+#define FORMAT  "%-47.47s  %-6.6s  %-10.10s  %-47.47s %8d  %s\n"
-+
-+static void handle_cli_iax2_show_registry_one(struct ast_cli_args *a, struct iax2_registry *reg)
++/* Call with registry_state_lock held. */
++static void iax2_registry_format_host(const struct iax2_registry *reg, char *host, size_t size)
  {
 -#define FORMAT2 "%-45.45s  %-6.6s  %-10.10s  %-45.45s %8.8s  %s\n"
 -#define FORMAT  "%-45.45s  %-6.6s  %-10.10s  %-45.45s %8d  %s\n"
-+	char host[AST_SOCKADDR_BUFLEN];
-+	char perceived[AST_SOCKADDR_BUFLEN];
-+	int managed, refresh;
-+	enum iax_reg_state state;
++	const char *hostname = reg->req->hostname;
++	int port = reg->req->hostport ? reg->req->hostport : IAX_DEFAULT_PORTNO;
  
 -	struct iax2_registry *reg = NULL;
 -	char host[80];
 -	char perceived[80];
++	if (!ast_sockaddr_isnull(&reg->addr)) {
++		ast_copy_string(host, ast_sockaddr_stringify(&reg->addr), size);
++	} else if (strchr(hostname, ':')) {
++		snprintf(host, size, "[%s]:%d", hostname, port);
++	} else {
++		snprintf(host, size, "%s:%d", hostname, port);
++	}
++}
++
++#define FORMAT2 "%-47s  %-6.6s  %-10.10s  %-47.47s %8.8s  %s\n"
++#define FORMAT  "%-47s  %-6.6s  %-10.10s  %-47.47s %8d  %s\n"
++
++static void handle_cli_iax2_show_registry_one(struct ast_cli_args *a, struct iax2_registry *reg)
++{
++	char host[MAXHOSTNAMELEN + sizeof("[]:65535")];
++	char perceived[AST_SOCKADDR_BUFLEN];
++	int managed, refresh;
++	enum iax_reg_state state;
++
 +	ast_mutex_lock(&registry_state_lock);
-+	snprintf(host, sizeof(host), "%s", ast_sockaddr_stringify(&reg->addr));
++	iax2_registry_format_host(reg, host, sizeof(host));
 +	snprintf(perceived, sizeof(perceived), "%s", ast_sockaddr_isnull(&reg->us) ? "<Unregistered>" : ast_sockaddr_stringify(&reg->us));
 +	managed = reg->dnsmgr != NULL;
 +	refresh = reg->refresh;
@@ -1665,7 +1645,7 @@ index f4d38dc2b47..2610338a23f 100644
  	int counter = 0;
  
  	switch (cmd) {
-@@ -7502,30 +8476,58 @@ static char *handle_cli_iax2_show_registry(struct ast_cli_entry *e, int cmd, str
+@@ -7502,30 +8493,58 @@ static char *handle_cli_iax2_show_registry(struct ast_cli_entry *e, int cmd, str
  		return CLI_SHOWUSAGE;
  	ast_cli(a->fd, FORMAT2, "Host", "dnsmgr", "Username", "Perceived", "Refresh", "State");
  	AST_LIST_LOCK(&registrations);
@@ -1679,11 +1659,11 @@ index f4d38dc2b47..2610338a23f 100644
 -				reg->username, perceived, reg->refresh, regstate2str(reg->regstate));
 -		counter++;
 +	AST_LIST_TRAVERSE(&registrations, req, entry) {
-+		if (IAX2_REGISTRY_READY(&req->reg1)) {
++		if (req->reg1.req) {
 +			handle_cli_iax2_show_registry_one(a, &req->reg1);
 +			counter++;
 +		}
-+		if (IAX2_REGISTRY_READY(&req->reg2)) {
++		if (req->reg2.req) {
 +			handle_cli_iax2_show_registry_one(a, &req->reg2);
 +			counter++;
 +		}
@@ -1698,13 +1678,13 @@ index f4d38dc2b47..2610338a23f 100644
 +
 +static void manager_iax2_show_registry_one(struct mansession *s, struct iax2_registry *reg, char *idtext)
 +{
-+	char host[AST_SOCKADDR_BUFLEN];
++	char host[MAXHOSTNAMELEN + sizeof("[]:65535")];
 +	char perceived[AST_SOCKADDR_BUFLEN];
 +	int managed, refresh;
 +	enum iax_reg_state state;
 +
 +	ast_mutex_lock(&registry_state_lock);
-+	snprintf(host, sizeof(host), "%s", ast_sockaddr_stringify(&reg->addr));
++	iax2_registry_format_host(reg, host, sizeof(host));
 +	snprintf(perceived, sizeof(perceived), "%s", ast_sockaddr_isnull(&reg->us) ? "<Unregistered>" : ast_sockaddr_stringify(&reg->us));
 +	managed = reg->dnsmgr != NULL;
 +	refresh = reg->refresh;
@@ -1736,7 +1716,7 @@ index f4d38dc2b47..2610338a23f 100644
  	int total = 0;
  
  	if (!ast_strlen_zero(id))
-@@ -7534,24 +8536,15 @@ static int manager_iax2_show_registry(struct mansession *s, const struct message
+@@ -7534,24 +8553,15 @@ static int manager_iax2_show_registry(struct mansession *s, const struct message
  	astman_send_listack(s, m, "Registrations will follow", "start");
  
  	AST_LIST_LOCK(&registrations);
@@ -1759,18 +1739,18 @@ index f4d38dc2b47..2610338a23f 100644
 -
 -		total++;
 +	AST_LIST_TRAVERSE(&registrations, req, entry) {
-+		if (IAX2_REGISTRY_READY(&req->reg1)) {
++		if (req->reg1.req) {
 +			manager_iax2_show_registry_one(s, &req->reg1, idtext);
 +			total++;
 +		}
-+		if (IAX2_REGISTRY_READY(&req->reg2)) {
++		if (req->reg2.req) {
 +			manager_iax2_show_registry_one(s, &req->reg2, idtext);
 +			total++;
 +		}
  	}
  	AST_LIST_UNLOCK(&registrations);
  
-@@ -7862,8 +8855,9 @@ static int iax2_write(struct ast_channel *c, struct ast_frame *f)
+@@ -7862,8 +8872,9 @@ static int iax2_write(struct ast_channel *c, struct ast_frame *f)
  	return res;
  }
  
@@ -1782,7 +1762,7 @@ index f4d38dc2b47..2610338a23f 100644
  {
  	struct ast_frame f = { 0, };
  	int res = 0;
-@@ -7878,7 +8872,14 @@ static int __send_command(struct chan_iax2_pvt *i, char type, int command, unsig
+@@ -7878,7 +8889,14 @@ static int __send_command(struct chan_iax2_pvt *i, char type, int command, unsig
  		return res;
  	}
  
@@ -1798,7 +1778,7 @@ index f4d38dc2b47..2610338a23f 100644
  }
  
  static int send_command(struct chan_iax2_pvt *i, char type, int command, unsigned int ts, const unsigned char *data, int datalen, int seqno)
-@@ -7892,6 +8893,18 @@ static int send_command(struct chan_iax2_pvt *i, char type, int command, unsigne
+@@ -7892,6 +8910,18 @@ static int send_command(struct chan_iax2_pvt *i, char type, int command, unsigne
  	return __send_command(i, type, command, ts, data, datalen, seqno, 0, 0, 0);
  }
  
@@ -1817,7 +1797,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int send_command_locked(unsigned short callno, char type, int command, unsigned int ts, const unsigned char *data, int datalen, int seqno)
  {
  	int res;
-@@ -8737,16 +9750,6 @@ static void __iax2_do_register_s(const void *data)
+@@ -8737,16 +9767,6 @@ static void __iax2_do_register_s(const void *data)
  {
  	struct iax2_registry *reg = (struct iax2_registry *)data;
  
@@ -1834,7 +1814,7 @@ index f4d38dc2b47..2610338a23f 100644
  	reg->expire = -1;
  	iax2_do_register(reg);
  }
-@@ -8810,98 +9813,355 @@ static int complete_dpreply(struct chan_iax2_pvt *pvt, struct iax_ies *ies)
+@@ -8810,98 +9830,355 @@ static int complete_dpreply(struct chan_iax2_pvt *pvt, struct iax_ies *ies)
  	else if (ies->dpstatus & IAX_DPSTATUS_NONEXISTENT)
  		status = CACHE_FLAG_NONEXISTENT;
  
@@ -2058,7 +2038,7 @@ index f4d38dc2b47..2610338a23f 100644
 +		return 0;
 +	}
 +
-+	if (reg->regstate != REG_STATE_REGISTERED) {
++	if (reg->last_regstate != REG_STATE_REGISTERED) {
 +		return 0;
 +	}
 +
@@ -2085,14 +2065,14 @@ index f4d38dc2b47..2610338a23f 100644
 +	if (!ast_strlen_zero(item) && strcasecmp(item, "address")) {
 +		return -1;
 +	}
++
++	if (!ast_strlen_zero(family) && strcasecmp(family, "ipv4") && strcasecmp(family, "ipv6")) {
++		return -1;
++	}
  
 -	AST_LIST_LOCK(&dpcache);
 -	AST_LIST_TRAVERSE_SAFE_BEGIN(&dpcache, dp, peer_list) {
 -		if (strcmp(dp->exten, exten))
-+	if (!ast_strlen_zero(family) && strcasecmp(family, "ipv4") && strcasecmp(family, "ipv6")) {
-+		return -1;
-+	}
-+
 +	AST_LIST_LOCK(&registrations);
 +	ast_mutex_lock(&registry_state_lock);
 +	AST_LIST_TRAVERSE(&registrations, req, entry) {
@@ -2262,7 +2242,7 @@ index f4d38dc2b47..2610338a23f 100644
  static void iax2_publish_registry(const char *username, const char *domain, const char *status, const char *cause)
  {
  	ast_system_publish_registry("IAX2", username, domain, status, cause);
-@@ -8917,11 +10177,13 @@ static int iax2_ack_registry(struct iax_ies *ies, struct ast_sockaddr *addr, int
+@@ -8917,11 +10194,13 @@ static int iax2_ack_registry(struct iax_ies *ies, struct ast_sockaddr *addr, int
  	int refresh = 60;
  	char ourip[256] = "<Unspecified>";
  	struct ast_sockaddr oldus;
@@ -2279,7 +2259,7 @@ index f4d38dc2b47..2610338a23f 100644
  	}
  	if (ies->username) {
  		ast_copy_string(peer, ies->username, sizeof(peer));
-@@ -8937,9 +10199,11 @@ static int iax2_ack_registry(struct iax_ies *ies, struct ast_sockaddr *addr, int
+@@ -8937,9 +10216,11 @@ static int iax2_ack_registry(struct iax_ies *ies, struct ast_sockaddr *addr, int
  		ast_log(LOG_WARNING, "Registry acknowledge on unknown registry '%s'\n", peer);
  		return -1;
  	}
@@ -2291,7 +2271,7 @@ index f4d38dc2b47..2610338a23f 100644
  		ast_log(LOG_WARNING, "Received unsolicited registry ack from '%s'\n", ast_sockaddr_stringify(addr));
  		return -1;
  	}
-@@ -8951,71 +10215,249 @@ static int iax2_ack_registry(struct iax_ies *ies, struct ast_sockaddr *addr, int
+@@ -8951,71 +10232,250 @@ static int iax2_ack_registry(struct iax_ies *ies, struct ast_sockaddr *addr, int
  	   we are registering to
  	*/
  	reg->refresh = refresh;
@@ -2306,6 +2286,7 @@ index f4d38dc2b47..2610338a23f 100644
 -		} else if (reg->messages > 0) {
 +	messages = reg->messages;
 +	reg->regstate = REG_STATE_REGISTERED;
++	reg->last_regstate = REG_STATE_REGISTERED;
 +	ast_mutex_unlock(&registry_state_lock);
 +	reg->expire = iax2_sched_replace(reg->expire, sched, (5 * refresh / 6) * 1000,
 +		iax2_do_register_s, reg);
@@ -2339,7 +2320,8 @@ index f4d38dc2b47..2610338a23f 100644
  {
 -	struct iax2_registry *reg;
 +	struct iax2_registry *reg = data;
-+
+ 
+-	if (!(reg = ast_calloc(1, sizeof(*reg) + strlen(hostname) + 1))) {
 +	ast_mutex_lock(&registry_state_lock);
 +	ast_sockaddr_copy(old_addr, new_addr);
 +	ast_sockaddr_copy(&reg->addr, new_addr);
@@ -2376,8 +2358,7 @@ index f4d38dc2b47..2610338a23f 100644
 +	int resolving;
 +
 +	ret = iax2_register_lookup(reg);
- 
--	if (!(reg = ast_calloc(1, sizeof(*reg) + strlen(hostname) + 1))) {
++
 +	if (ret < 0) {
  		return -1;
  	}
@@ -2516,10 +2497,10 @@ index f4d38dc2b47..2610338a23f 100644
  
 -	reg->expire = -1;
 -	reg->refresh = IAX_DEFAULT_REG_EXPIRE;
+-
+-	reg->port = ast_sockaddr_port(&reg->addr);
 +	req->hostport = port;
  
--	reg->port = ast_sockaddr_port(&reg->addr);
--
 -	if (!porta && !reg->port) {
 -		reg->port = IAX_DEFAULT_PORTNO;
 -	} else if (porta) {
@@ -2573,7 +2554,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int iax2_register(const char *value, int lineno)
  {
  	char copy[256];
-@@ -9023,6 +10465,7 @@ static int iax2_register(const char *value, int lineno)
+@@ -9023,6 +10483,7 @@ static int iax2_register(const char *value, int lineno)
  	char *username, *secret;
  	char *host, *port;
  	char *stringp = NULL;
@@ -2581,7 +2562,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	if (!value)
  		return -1;
-@@ -9041,14 +10484,17 @@ static int iax2_register(const char *value, int lineno)
+@@ -9041,14 +10502,17 @@ static int iax2_register(const char *value, int lineno)
  	username = strsep(&stringp, ":");
  	secret = strsep(&stringp, ":");
  
@@ -2602,7 +2583,7 @@ index f4d38dc2b47..2610338a23f 100644
  }
  
  
-@@ -9429,6 +10875,8 @@ static int registry_rerequest(struct iax_ies *ies, int callno, struct ast_sockad
+@@ -9429,6 +10893,8 @@ static int registry_rerequest(struct iax_ies *ies, int callno, struct ast_sockad
  	char challenge[256] = "";
  	int res;
  	int authmethods = 0;
@@ -2611,7 +2592,7 @@ index f4d38dc2b47..2610338a23f 100644
  	if (ies->authmethods)
  		authmethods = ies->authmethods;
  	if (ies->username)
-@@ -9438,27 +10886,34 @@ static int registry_rerequest(struct iax_ies *ies, int callno, struct ast_sockad
+@@ -9438,31 +10904,43 @@ static int registry_rerequest(struct iax_ies *ies, int callno, struct ast_sockad
  	memset(&ied, 0, sizeof(ied));
  	reg = iaxs[callno]->reg;
  	if (reg) {
@@ -2631,6 +2612,7 @@ index f4d38dc2b47..2610338a23f 100644
 +			ast_log(LOG_NOTICE, "No secret associated with peer '%s'\n", reg->req->username);
 +			ast_mutex_lock(&registry_state_lock);
  			reg->regstate = REG_STATE_NOAUTH;
++			reg->last_regstate = REG_STATE_NOAUTH;
 +			ast_mutex_unlock(&registry_state_lock);
  			return -1;
  		}
@@ -2654,8 +2636,17 @@ index f4d38dc2b47..2610338a23f 100644
 +			ast_mutex_unlock(&registry_state_lock);
  			add_empty_calltoken_ie(iaxs[callno], &ied); /* this _MUST_ be the last ie added */
  			return send_command(iaxs[callno], AST_FRAME_IAX, IAX_COMMAND_REGREQ, 0, ied.buf, ied.pos, -1);
- 		} else
-@@ -10458,6 +11913,10 @@ static int socket_process_helper(struct iax2_thread *thread)
+-		} else
++		} else {
++			ast_mutex_lock(&registry_state_lock);
++			reg->last_regstate = REG_STATE_NOAUTH;
++			ast_mutex_unlock(&registry_state_lock);
+ 			return -1;
++		}
+ 		ast_log(LOG_WARNING, "Registry acknowledge on unknown registry '%s'\n", peer);
+ 	} else
+ 		ast_log(LOG_NOTICE, "Can't reregister without a reg\n");
+@@ -10458,6 +11936,10 @@ static int socket_process_helper(struct iax2_thread *thread)
  		}
  
  		if (!(fr->callno = find_callno(ntohs(mh->callno) & ~IAX_FLAG_FULL, dcallno, &addr, new, fd, check_dcallno))) {
@@ -2666,7 +2657,7 @@ index f4d38dc2b47..2610338a23f 100644
  			ast_debug(1, "Received frame without existent call number (%d)\n", ntohs(mh->callno) & ~IAX_FLAG_FULL);
  			if (f.frametype == AST_FRAME_IAX && f.subclass.integer == IAX_COMMAND_NEW) {
  				send_apathetic_reply(1, ntohs(fh->scallno), &addr, IAX_COMMAND_REJECT, ntohl(fh->ts), fh->iseqno + 1, fd, NULL);
-@@ -11797,11 +13256,13 @@ static int socket_process_helper(struct iax2_thread *thread)
+@@ -11797,11 +13279,14 @@ static int socket_process_helper(struct iax2_thread *thread)
  				if (iaxs[fr->callno]->reg) {
  					if (authdebug) {
  						ast_log(LOG_NOTICE, "Registration of '%s' rejected: '%s' from: '%s'\n",
@@ -2678,11 +2669,12 @@ index f4d38dc2b47..2610338a23f 100644
 +					iax2_publish_registry(iaxs[fr->callno]->reg->req->username, ast_sockaddr_stringify(&addr), "Rejected", S_OR(ies.cause, "<unknown>"));
 +					ast_mutex_lock(&registry_state_lock);
  					iaxs[fr->callno]->reg->regstate = REG_STATE_REJECTED;
++					iaxs[fr->callno]->reg->last_regstate = REG_STATE_REJECTED;
 +					ast_mutex_unlock(&registry_state_lock);
  				}
  				/* Send ack immediately, before we destroy */
  				send_command_immediate(iaxs[fr->callno], AST_FRAME_IAX, IAX_COMMAND_ACK, fr->ts, NULL, 0,fr->iseqno);
-@@ -12381,43 +13842,58 @@ static void *iax2_process_thread(void *data)
+@@ -12381,43 +13866,58 @@ static void *iax2_process_thread(void *data)
  static int iax2_do_register(struct iax2_registry *reg)
  {
  	struct iax_ie_data ied;
@@ -2760,7 +2752,7 @@ index f4d38dc2b47..2610338a23f 100644
  		if (reg->callno < 1) {
  			ast_log(LOG_WARNING, "Unable to create call for registration\n");
  			return -1;
-@@ -12427,15 +13903,16 @@ static int iax2_do_register(struct iax2_registry *reg)
+@@ -12427,15 +13927,16 @@ static int iax2_do_register(struct iax2_registry *reg)
  		ast_mutex_unlock(&iaxsl[reg->callno]);
  	}
  	/* Setup the next registration a little early */
@@ -2782,7 +2774,7 @@ index f4d38dc2b47..2610338a23f 100644
  	return 0;
  }
  
-@@ -12710,14 +14187,16 @@ static struct ast_channel *iax2_request(const char *type, struct ast_format_cap
+@@ -12710,14 +14211,16 @@ static struct ast_channel *iax2_request(const char *type, struct ast_format_cap
  	struct create_addr_info cai;
  	char *tmpstr;
  	ast_callid callid;
@@ -2800,7 +2792,7 @@ index f4d38dc2b47..2610338a23f 100644
  		ast_log(LOG_WARNING, "No peer provided in the IAX2 dial string '%s'\n", data);
  		return NULL;
  	}
-@@ -12727,7 +14206,7 @@ static struct ast_channel *iax2_request(const char *type, struct ast_format_cap
+@@ -12727,7 +14230,7 @@ static struct ast_channel *iax2_request(const char *type, struct ast_format_cap
  	ast_copy_flags64(&cai, &globalflags, IAX_NOTRANSFER | IAX_TRANSFERMEDIA | IAX_USEJITTERBUF | IAX_SENDCONNECTEDLINE | IAX_RECVCONNECTEDLINE);
  
  	/* Populate our address from the given */
@@ -2809,7 +2801,7 @@ index f4d38dc2b47..2610338a23f 100644
  		*cause = AST_CAUSE_UNREGISTERED;
  		return NULL;
  	}
-@@ -12758,7 +14237,7 @@ static struct ast_channel *iax2_request(const char *type, struct ast_format_cap
+@@ -12758,7 +14261,7 @@ static struct ast_channel *iax2_request(const char *type, struct ast_format_cap
  	}
  
  	if (cai.found) {
@@ -2818,7 +2810,7 @@ index f4d38dc2b47..2610338a23f 100644
  	}
  
  	c = ast_iax2_new(callno, AST_STATE_DOWN, cai.capability, &cai.prefs, assignedids,
-@@ -12938,8 +14417,8 @@ static int check_srcaddr(struct ast_sockaddr *addr)
+@@ -12938,8 +14441,8 @@ static int check_srcaddr(struct ast_sockaddr *addr)
  }
  
  /*! \brief Parse the "sourceaddress" value,
@@ -2829,7 +2821,7 @@ index f4d38dc2b47..2610338a23f 100644
  static int peer_set_srcaddr(struct iax2_peer *peer, const char *srcaddr)
  {
  	struct ast_sockaddr addr;
-@@ -13631,29 +15110,41 @@ static int user_delme_cb(void *obj, void *arg, int flags)
+@@ -13631,29 +15134,41 @@ static int user_delme_cb(void *obj, void *arg, int flags)
  	return 0;
  }
  
@@ -2886,7 +2878,7 @@ index f4d38dc2b47..2610338a23f 100644
  	}
  	AST_LIST_UNLOCK(&registrations);
  
-@@ -13715,7 +15206,7 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -13715,7 +15230,7 @@ static int set_config(const char *config_file, int reload, int forced)
  	struct ast_variable *v;
  	char *cat;
  	const char *utype;
@@ -2895,7 +2887,7 @@ index f4d38dc2b47..2610338a23f 100644
  	int format;
  	int portno = IAX_DEFAULT_PORTNO;
  	int  x;
-@@ -13780,22 +15271,36 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -13780,22 +15295,36 @@ static int set_config(const char *config_file, int reload, int forced)
  	maxauthreq = 3;
  
  	srvlookup = 0;
@@ -2938,7 +2930,7 @@ index f4d38dc2b47..2610338a23f 100644
  	while(v) {
  		if (!strcasecmp(v->name, "bindport")) {
  			if (reload) {
-@@ -13865,11 +15370,8 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -13865,11 +15394,8 @@ static int set_config(const char *config_file, int reload, int forced)
  			if (reload) {
  				ast_log(LOG_NOTICE, "Ignoring bindaddr on reload\n");
  			} else {
@@ -2950,7 +2942,7 @@ index f4d38dc2b47..2610338a23f 100644
  					if (!ast_sockaddr_port(&bindaddr)) {
  						ast_sockaddr_set_port(&bindaddr, portno);
  					}
-@@ -13878,13 +15380,12 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -13878,13 +15404,12 @@ static int set_config(const char *config_file, int reload, int forced)
  						ast_log(LOG_WARNING, "Unable to apply binding to '%s' at line %d\n", v->value, v->lineno);
  					} else {
  						ast_verb(2, "Binding IAX2 to address %s\n", ast_sockaddr_stringify(&bindaddr));
@@ -2965,7 +2957,7 @@ index f4d38dc2b47..2610338a23f 100644
  				} else {
  					ast_log(LOG_WARNING, "Invalid address '%s' specified, at line %d\n", v->value, v->lineno);
  				}
-@@ -14004,6 +15505,14 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -14004,6 +15529,14 @@ static int set_config(const char *config_file, int reload, int forced)
  			iax2_parse_allow_disallow(&prefs_new, &capability, v->value, 0);
  		} else if (!strcasecmp(v->name, "register")) {
  			iax2_register(v->value, v->lineno);
@@ -2980,7 +2972,7 @@ index f4d38dc2b47..2610338a23f 100644
  		} else if (!strcasecmp(v->name, "iaxcompat")) {
  			iaxcompat = ast_true(v->value);
  		} else if (!strcasecmp(v->name, "regcontext")) {
-@@ -14041,6 +15550,11 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -14041,6 +15574,11 @@ static int set_config(const char *config_file, int reload, int forced)
  			adsi = ast_true(v->value);
  		} else if (!strcasecmp(v->name, "srvlookup")) {
  			srvlookup = ast_true(v->value);
@@ -2992,7 +2984,7 @@ index f4d38dc2b47..2610338a23f 100644
  		} else if (!strcasecmp(v->name, "connectedline")) {
  			if (ast_true(v->value)) {
  				ast_set_flag64((&globalflags), IAX_SENDCONNECTEDLINE | IAX_RECVCONNECTEDLINE);
-@@ -14110,9 +15624,11 @@ static int set_config(const char *config_file, int reload, int forced)
+@@ -14110,9 +15648,11 @@ static int set_config(const char *config_file, int reload, int forced)
  		} else {
  			ast_verb(2, "Binding IAX2 to default address %s\n", ast_sockaddr_stringify(&bindaddr));
  			defaultsockfd = ast_netsock_sockfd(ns);
@@ -3004,7 +2996,7 @@ index f4d38dc2b47..2610338a23f 100644
  	if (reload) {
  		ast_netsock_release(outsock);
  		outsock = ast_netsock_list_alloc();
-@@ -14180,7 +15696,7 @@ static void poke_all_peers(void)
+@@ -14180,7 +15720,7 @@ static void poke_all_peers(void)
  static int reload_config(int forced_reload)
  {
  	static const char config[] = "iax.conf";
@@ -3013,7 +3005,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	if (set_config(config, 1, forced_reload) > 0) {
  		prune_peers();
-@@ -14193,8 +15709,14 @@ static int reload_config(int forced_reload)
+@@ -14193,8 +15733,14 @@ static int reload_config(int forced_reload)
  		memset(&debugaddr, '\0', sizeof(debugaddr));
  
  		AST_LIST_LOCK(&registrations);
@@ -3030,7 +3022,7 @@ index f4d38dc2b47..2610338a23f 100644
  		AST_LIST_UNLOCK(&registrations);
  
  		/* Qualify hosts, too */
-@@ -14240,6 +15762,7 @@ static int cache_get_callno_locked(const char *data)
+@@ -14240,6 +15786,7 @@ static int cache_get_callno_locked(const char *data)
  	struct create_addr_info cai;
  	struct parsed_dial_string pds;
  	char *tmpstr;
@@ -3038,7 +3030,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	for (x = 0; x < ARRAY_LEN(iaxs); x++) {
  		/* Look for an *exact match* call.  Once a call is negotiated, it can only
-@@ -14259,18 +15782,20 @@ static int cache_get_callno_locked(const char *data)
+@@ -14259,18 +15806,20 @@ static int cache_get_callno_locked(const char *data)
  
  	tmpstr = ast_strdupa(data);
  	parse_dial_string(tmpstr, &pds);
@@ -3062,7 +3054,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	callno = find_callno_locked(0, 0, &addr, NEW_FORCE, cai.sockfd, 0);
  	if (callno < 1) {
-@@ -14675,25 +16200,28 @@ static int iax2_devicestate(const char *data)
+@@ -14675,25 +16224,28 @@ static int iax2_devicestate(const char *data)
  	char *tmp = ast_strdupa(data);
  	struct iax2_peer *p;
  	int res = AST_DEVICE_INVALID;
@@ -3095,7 +3087,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	if (((!ast_sockaddr_isnull(&p->addr)) || (!ast_sockaddr_isnull(&p->defaddr))) &&
  	    (!p->maxms || ((p->lastms > -1) && (p->historicms <= p->maxms)))) {
-@@ -14850,7 +16378,9 @@ static int __unload_module(void)
+@@ -14850,7 +16402,9 @@ static int __unload_module(void)
  
  static int unload_module(void)
  {
@@ -3105,7 +3097,7 @@ index f4d38dc2b47..2610338a23f 100644
  	ast_custom_function_unregister(&iaxvar_function);
  	return __unload_module();
  }
-@@ -14998,7 +16528,7 @@ static int load_module(void)
+@@ -14998,7 +16552,7 @@ static int load_module(void)
  {
  	static const char config[] = "iax.conf";
  	int x = 0;
@@ -3114,7 +3106,7 @@ index f4d38dc2b47..2610338a23f 100644
  
  	if (!(iax2_tech.capabilities = ast_format_cap_alloc(AST_FORMAT_CAP_FLAG_DEFAULT))) {
  		return AST_MODULE_LOAD_DECLINE;
-@@ -15087,7 +16617,9 @@ static int load_module(void)
+@@ -15087,7 +16641,9 @@ static int load_module(void)
  
  	ast_register_application_xml(papp, iax2_prov_app);
  
@@ -3124,7 +3116,7 @@ index f4d38dc2b47..2610338a23f 100644
  	ast_custom_function_register(&iaxvar_function);
  
  	ast_manager_register_xml("IAXpeers", EVENT_FLAG_SYSTEM | EVENT_FLAG_REPORTING, manager_iax2_show_peers);
-@@ -15114,8 +16646,14 @@ static int load_module(void)
+@@ -15114,8 +16670,14 @@ static int load_module(void)
  	}
  
  	AST_LIST_LOCK(&registrations);
